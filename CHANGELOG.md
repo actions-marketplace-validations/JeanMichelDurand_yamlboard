@@ -1,6 +1,69 @@
 # Changelog
 
-## Unreleased
+## 1.16.0 (2027-01-01)
+
+### Added
+- **What a pull request changes, in a comment.** `yamlboard changes DIR --from origin/main` says who may read each report now, what it reads,
+  its fields and its SQL, and the reports and dashboards that change through a snippet or a view. The Action's `comment: true` puts it on the
+  pull request, in a job that needs no database. No figure is shown. Tried on a server of our own, not on GitHub or GitLab. See
+  `docs/how-to/changes.md`.
+- **Propose a change from the board.** With `yamlboard run DIR --propose https://github.com/acme/bi`, an editor changes a report or a dashboard on
+  its page, or makes a new dashboard, and the board opens a pull request on GitHub, or a merge request on GitLab. The main branch is never written to: the review stays. On a
+  board with `access.yml`, no query is run from a draft, and people propose only on reports they may open; a dashboard
+  keeps the charts they may not see, and says only how many. **With `--propose`,
+  the `editor` and `admin` profiles of `access.yml`, until now for dashboards only, also read the whole file of the reports they may open and propose
+  changes to it**: check who has them. The audit trail has a new event,
+  `propose`, and a new key, `proposal`. Tried on a server of our own that imitates both services, not on the real ones. See
+  `docs/how-to/propose.md`.
+- **History of a report.** *History*, beside a report's title, says who changed it, when and why, from the Git history of its
+  folder. Always there with `--edit`; for readers, start the board with `--history`: they then read the names and the messages of
+  the report's commits. Email addresses are left out. See `docs/how-to/report-history.md`.
+- **Reports deployed from Git.** `yamlboard deploy REPORTS ADDRESS`, and `deploy-to` in the GitHub Action, check the reports folder of
+  the last commit and copy it whole, `access.yml` included, to S3, Azure, Google Cloud, PostgreSQL, MySQL, MariaDB, Oracle or SQL
+  Server. `yamlboard run ADDRESS` reads that copy and takes a new version without a restart, reports and rights together.
+  One report that does not pass `validate`, a password in the folder, a commit older than the one deployed: nothing changes.
+  Tested on PostgreSQL 16, MariaDB and emulators of the three object storages; not on the real ones, on SQL Server or on Oracle 19c.
+  *History* works there too, without Git. See `docs/how-to/deploy.md`.
+- **The opening chart is chosen where you see it.** With `run --edit`, *Open on this chart* on a report's page makes the chart
+  shown the one it opens on, after showing both. The *Chart* tab of the report editor has the pickers too, also for a new
+  report. See `docs/how-to/edit-reports.md`.
+- **A reload no longer loses your edits.** The report editor and the dashboard editor open again on what was not saved. The
+  board keeps it in its memory for 12 hours; signing out deletes it. A change to a report or a dashboard that you propose
+  (`run --propose`) is not kept.
+- **Add a datasource on screen, and test it.** *Datasources*, in the sidebar of `run --edit`, asks for the fields of each
+  database instead of one long URL, names the driver that is missing, tests the connection and adds the line to
+  `datasources.yml`. The password stays in an environment variable or a file: the screen never asks for it, and never shows
+  it. `yamlboard dev` has the same form, under *Fill in the fields*. See `docs/how-to/add-a-datasource.md`.
+- **A link to a dashboard as you see it.** Its address holds the period, the grain and the filters picked, as a report's does. What the
+  dashboard or the reader's rights do not allow is left out, with a notice. See `docs/how-to/share-a-link.md`.
+
+### Changed
+- **Limits on snippets.** One query takes at most 10,000 snippet calls, 50 of them one inside another, and 10,000,000 characters of snippets. A
+  few lines of snippets that call each other could take all the memory. `yamlboard validate` names a report over a limit.
+- **`yamlboard run --edit` runs one query only.** *Test the SQL* and *Save* refuse, without running it, SQL that holds several statements or closes
+  a parenthesis that it did not open, as `yamlboard check` does.
+- **An address where a command expects a folder or a file** is an error, exit code 2. `run` warned, and started an empty board.
+- **`yamlboard validate` no longer prints an "ok" line for a report that uses a value of the reader that `access.yml` does not define**, or in a folder without `access.yml`. It
+  printed the error and "ok" for the same report. With `--format json`, the report is no longer in `passed`. The error and the exit code are the same.
+- A measure added to a chart that is split keeps the split: *Split the first measure* turns itself on. The reports' files
+  and the saved views mean what they meant. When you change to a chart that takes no split (a pie, a donut, KPI cards), the page says why.
+- **One word for one thing**, on reports, on dashboards and in their editors: *Measures* (it was also *Values*, *Calculations*), *Group by*,
+  *Split by*, *Date step* (it was also *Grain*), *View*, *Title*, *Close* (it was also *Cancel*, *Discard changes*). Only the screens change: the
+  files, the links and the saved views stay as they are.
+- The report editor has the title and the description at its top. An empty title gives one message, beside its box.
+- The *Fields* tab of the report editor says when the SQL changed and its columns were not read, or differ, and has the buttons
+  that read them and match them.
+- On a phone, a report's controls are two a line, and the chart starts higher.
+- The address of the Reports page always names its report. The first of the list was left out, so the link opened another one once one came
+  before it. An address that names a report that is not here says so, and opens the first.
+
+### Fixed
+- A link or a saved view whose filter has an infinite number (`1e999`) no longer stops the page: the filter is left out, with the notice. So is one with more than 1,000
+  values, or with a whole number of more than 38 digits: the charts showed the database's error.
+- On SQLite, a filter on a whole number of more than 64 bits says that the database could not run the report. It stopped the page.
+- With Vega-Lite, a chart's legend wraps to a phone's width: the names past the edge were cut.
+
+## 1.15.0 (2026-12-31)
 
 ### Added
 - **Compare a migrated report with the one it replaces.** `yamlboard compare REPORT OLD` puts a report beside the old tool's CSV or
@@ -13,15 +76,26 @@
 - **The way to the rows.** When *Detail* is under a chart, a link beside the views, *See the rows*, goes to it.
 - **The missing driver, named.** A connection to a database whose driver is not installed says which extra to install, such as
   `pip install "yamlboard[postgres]"`. The quickstart lists the extra of each database.
-
 - **Yesterday, This month, This year.** Three more periods, in reports, filters and dashboards, by the board's time zone:
   `yesterday`, `this_month` and `this_year`. They are whole: *This month* runs to its last day, and a KPI card compares it with the same
   part of the month before. What a report opens on does not change. See `docs/concepts/board.md`.
-- **A filter changed in its place.** *Edit*, beside *Remove* in *Filters*, opens a filter on its values; *Apply* keeps them. It had to be
+- **A filter changed in its place.** *Edit*, beside *Remove* in *Filters*, opens a filter on its values; *Apply* keeps them, and a bound you do
+  not touch stays as it was, its time of day too. It had to be
   removed and added again.
+- `--max-rows N`, or `YAMLBOARD_MAX_ROWS`, on `run`, `dev` and `export`: the most rows in a file of a report's rows. 100,000 by
+  default, 1,000,000 at most. See `docs/how-to/export.md`.
+- **Answers in JSON.** `validate`, `check` and `test` take `--format json`: one document with, for each problem, the file, the line, the
+  key and what that key takes, so that a program or an AI assistant can correct the file. It holds no value of the data and no secret. Without it,
+  they answer in sentences, as before. See `docs/reference/answer-json.md`.
+- **An MCP server for whoever writes the reports.** `yamlboard mcp DIR` gives an AI assistant tools to list the reports, read the keys of a report
+  file and check a draft. It returns no rows, stays in the folder and opens no port. It uses no database, unless you start it with `--database`:
+  it can then run a saved report. Needs `pip install "yamlboard[mcp]"`. Claude Code connects to it; no other assistant was tried. See
+  `docs/how-to/mcp.md`.
+- The instructions for AI assistants (`yamlboard assistant`) use both. Run the command again to update yours.
 
 ### Changed
-- The period `last_year` is called *Last 12 months*, which is what it has always been. Its key and its results are the same.
+- Three periods have a name that says what they have always been, beside the new ones: `last_year` is *Last 12 months*, `last_month` is
+  *One month to today* and `last_day` is *Since yesterday*. Their keys and their results are the same.
 - A period says which dates it covers: beside its name in the filters and under a dashboard's charts, and in the box where a filter's
   period is picked.
 - `yamlboard run FOLDER` says at start who can open the board, when it has no `access.yml` and is not limited to this machine. The
@@ -29,13 +103,41 @@
 - After a connection that fails, the dev app's sidebar shows one message: the reason, and what the pages still use.
 - A report's error no longer starts with "Value error,". `yamlboard check` prints a database's error once, and `check` and `test` leave out
   SQLAlchemy's link.
+- On a chart, Streamlit's own table and its CSV, whose columns were named `__measure` and `__value`, are gone: ours is behind the *Table* icon.
+  On the Reports page, so is its second *Full screen*. The PNG stays.
+- The detail and the *Table* of a chart show a time to the second, without `+00:00`. Files keep the exact value.
+- In the dev app, *Draft the YAML* is beside *Run*, and runs the query when it has to. Streamlit's viewer toolbar takes the place of
+  its developer one: *Deploy*, *Rerun* and *Clear cache* are gone. `STREAMLIT_CLIENT_TOOLBAR_MODE=developer` brings them back.
+- A board without a `theme.yml`, started with `STREAMLIT_THEME_BASE=dark` or `--theme.base=dark`, looks different: it is dark, charts included. It
+  stayed light, with the links of a dark page. A board that also sets its background keeps its colours.
+- An empty filter of a dashboard that no chart's report allows any more is not shown to readers. The editor says why.
+- **A report must be one query.** `yamlboard check` and `yamlboard test` exit 1 for a report whose SQL holds several statements or closes a
+  parenthesis that it did not open, and do not run it. A `;` at the end is still accepted. Where the settings of the database decide how the
+  SQL is read, as with a quote after a backslash, they warn. The board does not change. See `docs/how-to/ci.md`.
 
 ### Fixed
+- A filter's value is shown as it is written, on the reports and the dashboards: one that holds `*`, `[` or `$` was read as formatting. A
+  message that quotes a value makes no link of it.
 - `yamlboard import redash` drafts a report that opens on the dates saved with a date range. It opened on the last 7 days, and `check` and
   `export` read these too. To keep the choice of periods, add `ranges` to the draft: the import prints the line.
 - *Save* in the dev app makes the folder of the file when it is not there, inside the directory the app was started in. It
   failed with "No such file or directory".
 - `yamlboard --help` no longer shows raw backquotes.
+- A dashboard's address always has its name: `/dashboard` alone opened another one, once one came first in the list.
+- A dashboard's chart that cannot take one of its filters says so under its title, *Dashboard filter not applied: Region*, and so does one that cannot
+  take the period. Emails and HTML files say it too.
+- A dashboard's period is no longer refused by, or put on, a date field with `exclude: true`.
+- On a board that does not write files, the editor of a dashboard says on the page that there is no *Save*, and what to do.
+- Where a required key is missing, the board and `validate` name the misspelt one: *unknown key titel: did you mean title?* It took `--strict`.
+- **A download of the *Detail* had the page alone, 50 rows by default, without saying so.** It has every row that the parameters and
+  the filters keep, with the columns shown and the page's sort, up to 100,000. Each choice says how many before the click: *CSV, 12,340 rows*;
+  a cut file is *CSV, first 100,000 rows*, and its name ends in `-first-100000`. *This page* is still there, as a second choice. The rows are read on the click, with the reader's rights of that moment.
+- `yamlboard export --view detail` stops at 100,000 rows, not 10,000. A larger result is still cut, with exit code 3.
+- `yamlboard export --view detail` failed on a report with a column that the database cannot sort, such as PostgreSQL's `json`. It is left out
+  of the sort, and a file that is cut says so.
+- An Excel file takes far less memory to build: 13 MB for 100,000 rows of 15 columns, not 655, and 74 MB of the temporary folder meanwhile. A control character in a text, which an Excel
+  file cannot hold, is left out: it made the download fail.
+- *Filters* opened with the keyboard takes the focus: it was 26 times *Tab* away.
 
 ## 1.14.0 (2026-12-31)
 

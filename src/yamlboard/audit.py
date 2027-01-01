@@ -28,11 +28,12 @@ VAR = "YAMLBOARD_AUDIT"
 STDOUT = "-"
 VERSION = 1
 KEYS = ("v", "time", "event", "outcome", "reason", "channel", "instance", "session", "sub", "tid", "email", "report",
-        "view", "dashboard", "dashboard_id", "own", "format", "rows", "cached", "run_id")
+        "view", "dashboard", "dashboard_id", "own", "format", "rows", "cached", "run_id", "proposal")
 EVENTS = ("sign_in", "sign_out", "read", "export",
           "dashboard_create", "dashboard_change", "dashboard_share", "dashboard_unshare", "dashboard_delete",
           "data_delete",
           "mailing_create", "mailing_delete", "alert_create", "alert_delete",  # what a person asks to be sent
+          "propose",  # a change to a report, sent for review on GitHub or GitLab
           "send")  # figures, or a link to them, that `yamlboard send` and `alert` send
 OUTCOMES = ("started", "ok", "refused", "failed")  # started: a change to what the storage keeps, about to be made
 REASONS = ("tenant", "account", "no_identity",  # sign_in: access.REFUSALS
@@ -40,6 +41,7 @@ REASONS = ("tenant", "account", "no_identity",  # sign_in: access.REFUSALS
            "unknown_report",  # refused: an address names none; what it says is the reader's text, never written
            "conflict", "storage",  # failed: someone else changed or deleted it meanwhile; the storage did not answer
            "database", "write", "configuration", "error",  # failed
+           "busy",  # failed: too many files were being made at once
            "delivery")  # failed: the mail server or the channel did not take it
 MODE = 0o640  # the owner writes, a collector's group reads
 

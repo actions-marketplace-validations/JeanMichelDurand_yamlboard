@@ -7,9 +7,11 @@ import functools
 import importlib.util
 import logging
 import os
+import threading
 import time
 import uuid
 from collections.abc import Callable, Iterator, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import AbstractContextManager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
@@ -20,13 +22,14 @@ from urllib.parse import urlsplit
 import pandas as pd
 import streamlit as st
 from streamlit.delta_generator import DeltaGenerator
-from streamlit.runtime.scriptrunner import get_script_run_ctx
+from streamlit.runtime.scriptrunner import add_script_run_ctx, get_script_run_ctx
 
 from yamlboard import (
     access,
     audit,
     channels,
     dashboards,
+    deployed,
     embed_token,
     embedding,
     formats,
@@ -38,6 +41,7 @@ from yamlboard import (
     metrics,
     reader_alerts,
     region,
+    snippets,
     store,
     theme,
     ui,
@@ -45,10 +49,11 @@ from yamlboard import (
     url_state,
 )
 from yamlboard import query as q
-from yamlboard.engine import DB_ERRORS, Workspace, columns_for, reader_text, run
-from yamlboard.i18n import known, language, mark, tr
+from yamlboard.engine import DB_ERRORS, Workspace, columns_for, every_row, reader_text, run
+from yamlboard.i18n import known, language, later, mark, tr, trn
 from yamlboard.names import RULED_VAR
-from yamlboard.schema import CACHE_TTL, CHANNELS_FILE, Report
+from yamlboard.plain_text import without_links
+from yamlboard.schema import CACHE_TTL, CHANNELS_FILE, Report, ReportError, shared_sources
 from yamlboard.source import Source
 from yamlboard.sources import dialect_at, engine_at, refreshed_at
 
@@ -66,8 +71,43 @@ def reports_dir() -> Path | None:
     empty. Read on every run, not once: an import changes it, and so do the tests."""
     if st.session_state.get(IMPORTED) and can_import():
         return Path(st.session_state[IMPORTED])
+    if deployed.on():
+        return (st.session_state.get(VERSION) or deployed.follower().current()).folder
     env = os.environ.get("YAMLBOARD_REPORTS")
     return Path(env) if env else None
+
+
+VERSION = "yb:version"  # the version of a deployed copy this session shows (deployed.Version)
+
+
+def _settle_version() -> None:
+    """The version of a deployed copy this run of the page shows. It only ever refuses, when the board may show none, and stops
+    the page then: it gives no right."""
+    try:
+        version = deployed.follower().current()
+    except deployed.Closed:
+        st.session_state[RIGHTS] = access.REFUSED
+        st.error(tr("This board shows nothing for now: it cannot read its reports. Try again later."), icon=":material/lock:")
+        st.stop()
+    if version.signs_in:
+        _RULED.add(str(version.folder))
+    st.session_state[VERSION] = version
+
+
+def _moved_on() -> bool:
+    """A full run would show another version than this session does, or none."""
+    if not deployed.on():
+        return False
+    try:
+        return deployed.follower().current() is not st.session_state.get(VERSION)
+    except deployed.Closed:
+        return True
+
+
+def folder_name() -> str:
+    """The reports' folder, as the browser keeps this board's settings under it: a deployed copy's stays from one version to
+    the next."""
+    return deployed.name() if deployed.on() else str(reports_dir())
 
 
 def dashboards_dir() -> Path | None:
@@ -86,26 +126,41 @@ class _Folder:
     reports: Workspace | Exception
     board: region.Board | Exception  # board.yml, which the reports' weeks and days are counted by
     dashboards: tuple[list[dashboards.Dashboard], dict[str, str]]  # its files; of a folder without rules, they are read as they are asked for
+    shared: snippets.Shared | Exception  # its snippets and shared sources, for a draft of one of its reports
 
 
 @st.cache_resource(ttl=60)
 def _read(folder: str, datasources: str | None, _board: region.Board | Exception, board: str) -> _Folder:
     """The folder, kept for a minute: its reports, the access rules they are shown by, and its settings, always of one read.
     ``board``: what ``board.yml`` holds. Its change is read at once, with all the rest."""
-    def content() -> tuple[Workspace | Exception, tuple[list[dashboards.Dashboard], dict[str, str]]]:
+    def content() -> tuple[Workspace | Exception, tuple[list[dashboards.Dashboard], dict[str, str]], snippets.Shared | Exception]:
         try:
             ws: Workspace | Exception = Workspace.open(folder, datasources)
         except Exception as e:  # noqa: BLE001 — raised by ``_part``
             ws = e
-        return ws, dashboards.load_dir(Path(folder) / "dashboards")
+        return ws, dashboards.load_dir(Path(folder) / "dashboards"), _held(folder)
 
     try:
-        rules, (ws, files) = access.together(folder, content, _rules)
+        rules, (ws, files, shared) = access.together(folder, content, _rules)
     except access.AccessError as e:
-        rules, (ws, files) = e, content()
+        rules, (ws, files, shared) = e, content()
     if isinstance(ws, Workspace):
         metrics.declare({k: metrics.JOINED if r.sources else r.datasource for k, r in ws.reports.items()})
-    return _Folder(rules, ws, _board, files)
+    return _Folder(rules, ws, _board, files, shared)
+
+
+def _held(folder: str) -> snippets.Shared | Exception:
+    """What the folder's reports share, read now and not when a report asks."""
+    try:
+        shared = snippets.shared(Path(folder))
+        for name, s in shared.items():
+            with contextlib.suppress(OSError, UnicodeDecodeError):
+                shared[name] = replace(s, text=s.read(), path=None)
+        with contextlib.suppress(ReportError):  # wrong or not there: said to the report that asks for them
+            shared_sources(shared)
+    except Exception as e:  # noqa: BLE001 — raised by ``_part``
+        return e
+    return shared
 
 
 def _latest(folder: str) -> _Folder:
@@ -124,7 +179,10 @@ def _latest(folder: str) -> _Folder:
 
 
 def settle() -> None:
-    """First in each run of the page: the folder as all of this run shows it. A part that reruns alone keeps it (``recheck``)."""
+    """First in each run of the page: the folder as all of this run shows it, on a deployed copy that of one version. A part that
+    reruns alone keeps it (``recheck``)."""
+    if deployed.on():
+        _settle_version()
     folder = reports_dir()
     if folder is None:
         st.session_state.pop(READ, None)
@@ -159,6 +217,11 @@ def read_again() -> None:
     """A file of the folder was written here: this run reads it again too."""
     _read.clear()
     st.session_state.pop(READ, None)
+
+
+def shared() -> snippets.Shared:
+    """The folder's snippets and shared sources, those the reports of this page were read with."""
+    return _part(_shown(str(reports_dir())).shared)
 
 
 def dashboard_files() -> tuple[list[dashboards.Dashboard], dict[str, str]]:
@@ -431,6 +494,9 @@ def _around(event: str, about: Mapping[str, Any], do: Callable[[], T], ended: Ca
             reason = "conflict" if isinstance(e, (store.Conflict, store.Missing)) else "storage"
             _note(event, "failed", reason=reason, **known)
             raise
+        except Exception:
+            _note(event, "failed", reason="error", **known)
+            raise
         ended(done, known)
     return done
 
@@ -464,6 +530,113 @@ def _recorded(view: str, fmt: str, df: pd.DataFrame, build: Callable[[], Any]) -
         return content
 
     return recorded
+
+
+# The files of ``whole`` that a process makes at once: each takes a core and holds its rows. One of 100,000 rows of 15 columns
+# took 13 s alone, and four at once 70 s each (2026-12-30, 4 cores). The others wait, less than the 180 s a browser does. A
+# session has one at a time, and its other clicks do not wait: each would hold one of the few threads that make every download.
+_MAKING = threading.BoundedSemaphore(2)
+_MAKING_WAIT = 30  # seconds
+_MAKERS: set[str] = set()  # the sessions whose file is being made, or waits
+_MAKERS_LOCK = threading.Lock()
+
+
+def _maker(ctx: Any) -> str:
+    return ctx.session_id
+
+
+def whole(report: Report, place: q.Place, rows: q.EveryRow, announced: int, ttl: int | None, fmt: str,
+          write: Callable[[pd.DataFrame], str | bytes]) -> Callable[[], Any]:
+    """What builds, on a click, a file of ``rows``: ``Source.whole``. Streamlit calls it in a thread of its own pool, long
+    after the page: another one enters the reader's session, asks again whether they may still see ``report`` as the page was
+    given it, runs the statement and records the file with the rows it has. The result is not kept in the cache, which every
+    reader shares. ``announced``: the rows that the page says it has. ``ui.NoFile``: none was built, and why."""
+    ctx, asker, about = get_script_run_ctx(), for_cells(), logs.current()
+
+    def read() -> Any:
+        add_script_run_ctx(threading.current_thread(), ctx)
+        with asker(), logs.context(**about):
+            session = _maker(ctx)
+            with _MAKERS_LOCK:
+                if free := session not in _MAKERS:
+                    _MAKERS.add(session)
+            if not free:
+                _export_audit("failed", fmt, reason="busy")
+                raise ui.NoFile(tr("Another file of yours was being made: download this one again."))
+            try:
+                if not _MAKING.acquire(timeout=_MAKING_WAIT):
+                    _export_audit("failed", fmt, reason="busy")
+                    raise ui.NoFile(tr("Too many files were being made on this board: try again."))
+                try:
+                    return make()
+                finally:
+                    _MAKING.release()
+            finally:
+                with _MAKERS_LOCK:
+                    _MAKERS.discard(session)
+
+    def make() -> Any:
+        if not _unchanged(report):  # after the wait
+            _export_audit("refused", fmt, reason="rights")
+            raise ui.NoFile(tr("The report, or what your account may see, has changed: reload the page."))
+        try:
+            with logged_reader():
+                there = _now(place, cache_ttl(own=ttl), cache_key(own=ttl))
+                df, unsorted = every_row(lambda stmt: _query(there, stmt.sql, stmt.binds), rows,
+                                         place if isinstance(place, str) else "")
+        except q.NotAllowed as e:
+            raise ui.NoFile(str(e)) from None
+        except DB_ERRORS as e:  # its text can quote a row: the run's line of the log has what it may
+            _export_audit("failed", fmt, reason="database", run_id=getattr(e, "run_id", None))
+            raise ui.NoFile(tr("The database could not run this report: {why}", why=reader_text(e))) from None
+        run_id, cut = df.attrs.get("run_id"), len(df) > rows.most
+        if cut and not rows.settled:  # the page, whose count can be as old as the cache, said that the file has every row
+            _export_audit("failed", fmt, reason="conflict", run_id=run_id)
+            refresh()  # the page counts them again when it is drawn, which is when it says this
+            raise ui.NoFile(tr("There are more rows than when the page counted them, and more than a file takes ({n}): see the "
+                               "new count, and download again.", n=i18n.number(rows.most)))
+        df = df.head(rows.most)
+        try:
+            content = write(df)
+            if isinstance(content, str):
+                content = content.encode()  # as Streamlit does, but where a text that cannot be is said
+        except Exception as e:  # noqa: BLE001 — no memory, a full disk, a text that the format cannot hold
+            log = logging.getLogger(logs.LOGGER)
+            log.error("run %s: its %s file could not be made: %s", run_id, fmt, type(e).__name__)
+            _export_audit("failed", fmt, reason="error", run_id=run_id)
+            raise ui.NoFile(tr("The file could not be made: try another format, or fewer rows.")) from None
+        try:
+            _export_audit("ok", fmt, rows=len(df), run_id=run_id)
+        except NotAudited as e:
+            raise ui.NoFile(str(e)) from None
+        notes = []
+        if len(df) != announced:
+            notes.append(trn("The file has {n} row, not {announced}: they have changed since the page counted them.",
+                             "The file has {n} rows, not {announced}: they have changed since the page counted them.",
+                             len(df), announced=i18n.number(announced)))
+        if cut and unsorted:
+            notes.append(tr("The database cannot sort {fields}: another download may have other rows.",
+                            fields=", ".join(report.field_map[f].title for f in unsorted)))
+        return ui.Noted(content, " ".join(notes)) if notes else content
+
+    build = later(read)
+
+    def built() -> Any:
+        with ThreadPoolExecutor(1, thread_name_prefix="yamlboard-file") as thread:  # not Streamlit's, which would keep the session
+            return thread.submit(build).result()
+
+    return built
+
+
+def _export_audit(outcome: str, fmt: str, **known: Any) -> None:
+    if not audit.active():
+        return
+    with _named():
+        known = {**audit.fields(), "format": fmt.lower(), "session": _audit_session(), **known}
+    if outcome == "ok":
+        _write_audit("export", **known)
+    else:  # there is no file either way
+        _note("export", outcome, **known)
 
 
 def recorded_dashboard(name: str, id: str | None, read: Sequence[Mapping[str, Any]],
@@ -517,6 +690,9 @@ def _sign_out() -> None:
             audited("sign_out")
     except NotAudited:  # logged: a reader can always leave
         pass
+    from yamlboard import unsaved
+
+    unsaved.forget(person())
     st.logout()
 
 
@@ -574,6 +750,21 @@ def rights_without_access(folder: Path) -> list[str]:
 def person() -> store.Person:
     """Who ``gate`` signed in, as the storage knows them; ``store.NOBODY`` without a sign-in."""
     return st.session_state.get(PERSON, store.NOBODY)
+
+
+def profile() -> store.Profile:
+    """The profile ``access.yml`` gives the signed-in person now, in the folder as ``recheck`` looks at it: a part of a page that reruns
+    alone would go on with the one they had."""
+    folder = reports_dir()
+    try:
+        rules = _part(_latest(str(folder)).rules) if folder is not None else None
+    except access.AccessError:
+        rules = None
+    signed = claims() if rules else None
+    if rules is None or signed is None or embedding.framed():
+        return store.Profile.READER
+    who = rules.reader(signed)
+    return store.Profile.READER if _refusal(rules, who) else rules.profile_of(who)
 
 
 def storage() -> store.Store | None:
@@ -862,16 +1053,20 @@ def _forget() -> None:
     _sign_out()  # a session that went on would be a visit again
 
 
-def recheck(report: Report) -> None:
+def recheck(report: Report | None) -> None:
     """For a fragment, which reruns without ``gate``: rerun the whole page, so that ``gate`` decides, when it would no
     longer give this reader what the page was drawn with (their rights, their values), or when ``report``, as the page
-    was given it, was changed or taken from them. It looks at the folder as it is now (``_latest``), a minute old at most. Nothing on a page ``gate`` does not guard (the dev app)."""
+    was given it, was changed or taken from them (None: a fragment on no report in particular). It looks at the folder as it is now (``_latest``), a minute old at most. Nothing on a page ``gate`` does not guard (the dev app)."""
+    if not _unchanged(report):
+        st.rerun(scope="app")
+
+
+def _unchanged(report: Report | None) -> bool:
     if not st.session_state.get(GATED):
-        return
+        return True
     folder = reports_dir()
     now = _latest(str(folder)) if folder is not None else None
-    if held_rights() is access.REFUSED or not _as_drawn(now) or not _still_there(report, now):
-        st.rerun(scope="app")
+    return held_rights() is not access.REFUSED and _as_drawn(now) and (report is None or _still_there(report, now))
 
 
 def _still_there(report: Report, now: _Folder | None) -> bool:
@@ -885,6 +1080,8 @@ def _still_there(report: Report, now: _Folder | None) -> bool:
 
 def _as_drawn(now: _Folder | None) -> bool:
     """Whether ``gate`` would give this reader what it gave them for the page on screen. ``now``: the folder; None: there is none."""
+    if _moved_on():
+        return False
     held, given = held_rights(), st.session_state.get(READER)
     try:
         rules = _part(now.rules) if now else None
@@ -1113,12 +1310,12 @@ def auto_refresh(key: str, every: float | None) -> None:
 def db_error(e: Exception) -> None:
     """The driver's message and the run in the log, not a traceback quoting the SQL to the report's readers."""
     run_id = getattr(e, "run_id", None)
-    st.error(tr("The database could not run this report: {why}", why=reader_text(e))
+    st.error(tr("The database could not run this report: {why}", why=without_links(reader_text(e)))
              + ("\n\n" + tr("Run `{run}` in the log.", run=run_id) if run_id else ""), icon=":material/error:")
 
 
 SOURCE = Source(fetch, resolved_columns, dialect_at, DB_ERRORS, db_error, refresh, auto_refresh,
-                reader=reader_values, recheck=recheck, refused=refused_request, recorded=_recorded,
+                reader=reader_values, recheck=recheck, refused=refused_request, recorded=_recorded, whole=whole,
                 html=html_report.write)
 
 

@@ -52,14 +52,18 @@ import re
 from collections.abc import Callable, Iterable, Mapping
 from enum import Enum
 from pathlib import Path
-from typing import Any, TypeVar
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from yamlboard import yaml_text
 from yamlboard.i18n import mark
 from yamlboard.names import ACCESS_FILE, ACCESS_FILES
+from yamlboard.said import reasons, under
 from yamlboard.store import Profile
+
+if TYPE_CHECKING:
+    from yamlboard.schema import Report
 
 BUILTIN_VALUES = ("email",)  # reader values every signed-in reader has, from the identity alone
 _VALUE_NAME = re.compile(r"[a-z][a-z0-9_]*")
@@ -228,7 +232,8 @@ class Access(BaseModel):
     profiles: dict[Profile, Who] = Field(
         {}, description="Who may do what with the dashboards the board keeps (`yamlboard run --store`): `editor` shares "
                         "their own with everyone, `admin` also changes, stops sharing and deletes the shared ones of "
-                        "others. Anyone else is a reader, who keeps personal ones. A profile shows no report more")
+                        "others. Anyone else is a reader, who keeps personal ones. With `yamlboard run --propose`, both "
+                        "read the files of the reports they may open and propose changes to them. A profile shows no report more")
     # access.yml `reader`: not a field named so, which `Access.reader` (the claims' reader) holds already.
     reader_rules: dict[str, tuple[ReaderRule, ...]] = Field(
         {}, validation_alias="reader",
@@ -378,6 +383,22 @@ def together(folder: str | Path, read: Callable[[], T], load: Callable[[Any], Ac
     raise AccessError(f"{folder}: `{ACCESS_FILE}` changes while it is read")
 
 
+def problems(rules: Access | None, reports: Iterable[Report]) -> list[tuple[Report, str]]:
+    """The reports that these rules make unusable: nobody holds the right they name, or no reader has the value they bind.
+    ``rules`` None: the folder has none."""
+    out = []
+    for report in reports:
+        if rules and (undefined := rules.undefined(report.rights)):
+            out.append((report, f"report {report.id!r}: rights not defined in {ACCESS_FILE}: {', '.join(undefined)}"))
+        if report.reader_values and rules is None:
+            msg = (f"report {report.id!r} binds reader values ({', '.join(report.reader_values)}) but there is no "
+                   f"{ACCESS_FILE}: nobody signs in, so the board refuses it")
+            out.append((report, msg))
+        elif rules and (unknown := rules.undefined_values(report.reader_values)):
+            out.append((report, f"report {report.id!r}: reader values not defined in {ACCESS_FILE} `reader`: {', '.join(unknown)}"))
+    return out
+
+
 def load(folder: str | Path | None) -> Access | None:
     """``access.yml`` (or ``access.yaml``) of the reports' ``folder``; None when there is none (the board then signs
     nobody in). Both at once is refused: the board would not know which rules hold. So is one that is there and is not a
@@ -402,5 +423,5 @@ def load(folder: str | Path | None) -> Access | None:
     except (OSError, UnicodeDecodeError) as e:
         raise AccessError(f"{path}: cannot be read: {yaml_text.unread(e)}") from None
     except ValidationError as e:
-        why = yaml_text.refused(e)
-    raise AccessError(f"{path}: {why}")  # out of the except: pydantic's error holds the values
+        why = reasons(e)
+    raise AccessError(under(f"{path}: ", why))  # out of the except: pydantic's error holds the values

@@ -254,7 +254,7 @@ def card(report: Report, kind: ChartType, df: pd.DataFrame, rows: Sequence[q.Gro
     if any(np.isinf(f[m.alias].astype(float)).any() for f in (df, totals) if f is not None for m in shown if m.alias in f):
         notes.append(known(INFINITE))
     if unfilled:
-        notes.append(tr("With its empty cells, the chart would pass {n} groups: they are not drawn. Use a coarser grain.",
+        notes.append(tr("With its empty cells, the chart would pass {n} groups: they are not drawn. Use a coarser date step.",
                         n=number(q.MAX_GROUPS)))
     return Card(heading, chart=spec, alternative=alternative(report, kind, df, totals, rows, columns, shown, heading),
                 table=numbers, notes=notes)
@@ -335,7 +335,7 @@ def planned(report: Report, plan: Plan, params: Mapping[str, Any], got: Read, li
 def about(report: Report, plan: Plan, params: Mapping[str, Any], read: float | None) -> str:
     """A dashboard's chart: what it shows, its parameters and filters, and when it was read."""
     said = [value if what == tr("Filter") else f"{what}: {value}" for what, value in context(report, params, plan.filters)]
-    return " · ".join(x for x in (dashboards.chart_title(plan, report), *said, read_at(report, read)) if x)
+    return " · ".join(x for x in (dashboards.chart_title(plan, report), *said, *dashboards.not_applied(plan), read_at(report, read)) if x)
 
 
 # --- the page -----------------------------------------------------------------

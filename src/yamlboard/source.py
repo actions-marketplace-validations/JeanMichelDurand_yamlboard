@@ -14,6 +14,7 @@ import streamlit as st
 
 from yamlboard import query as q
 from yamlboard.dialects import Dialect
+from yamlboard.plain_text import without_links
 from yamlboard.schema import Report
 
 
@@ -47,6 +48,10 @@ class Source:
     framed: bool = False
     # Around what builds a download's file, which runs outside the page: refuses it once the reader's time is over.
     download: Callable[[Callable[[], Any]], Callable[[], Any]] | None = None
+    # For a file of more rows than the page shows. Called as the page draws, with the report as the page was given it, where it
+    # reads, the rows (``query.EveryRow``), how many it says there are, its cache and the file's format, it gives what reads the rows on the click, for who reads now, and
+    # writes them with the function given last. None: lite, which prepares the file in the page.
+    whole: Callable[..., Callable[[], Any]] | None = None
     # Writes the HTML download (``html_report.write``). None: not offered, as in lite, which does not carry its library.
     html: Callable[..., str] | None = None
 
@@ -58,8 +63,8 @@ class Source:
         except q.NotAllowed as e:
             if self.refused:
                 self.refused(e)
-            st.error(str(e), icon=":material/block:")
+            st.error(without_links(str(e)), icon=":material/block:")
         except q.ColumnMismatch as e:
-            st.error(str(e), icon=":material/error:")
+            st.error(without_links(str(e)), icon=":material/error:")
         except self.errors as e:
             self.error(e)

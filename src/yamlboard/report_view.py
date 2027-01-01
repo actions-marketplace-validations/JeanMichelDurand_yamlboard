@@ -8,9 +8,10 @@ from __future__ import annotations
 
 import contextlib
 import functools
+import math
 import re
-from collections.abc import Callable, Iterable, Mapping
-from datetime import date, datetime
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from datetime import date, datetime, timedelta
 from typing import Any
 
 import pandas as pd
@@ -42,6 +43,7 @@ from yamlboard.dialects import as_offered
 from yamlboard.formats import NUMBER_STYLES
 from yamlboard.i18n import LANGUAGES, known, language, later, mark, spoken, tr, trn, within
 from yamlboard.i18n import number as amount  # `number` is a format here
+from yamlboard.plain_text import as_text, without_links
 from yamlboard.schema import (
     MAX_DECIMALS,
     SERIES_CHARTS,
@@ -64,6 +66,7 @@ DEFAULT_PAGE_SIZE = 50
 VIEWS = settings.VIEWS
 DETAIL = "detail-rows"  # the place of the detail in the page, for a link to it
 CUSTOM = settings.CUSTOM  # a range entered as two dates
+MOST_WHOLE = 2**53  # from there on, the number box of a browser refuses a whole number
 DATED = ("in", "between", "period")  # what keeps dates: a period takes the place of the others on its field
 MAX_SEGMENTS = 4  # more grains than this: a dropdown
 BASIC_VIEWS = ("Chart", "Map", "Graph", "Gantt", "Detail")  # the pivot and the SQL need the advanced mode
@@ -126,6 +129,13 @@ section[data-testid="stSidebar"], [data-testid="stSidebarCollapsedControl"], hea
 .CONTROLS { display: none !important; }
 [data-testid="stMainBlockContainer"] { max-width: none; padding: 1rem 1.5rem; }
 </style>"""
+# On a phone, two controls a line, but for a list of several values: each was as wide as on a laptop, most of them alone on theirs.
+PHONE_CSS = """<style>@media (max-width: 640px) {
+[data-testid="stMainBlockContainer"] { padding-top: 4.5rem; }
+.CONTROLS > div { flex: 1 1 calc(50% - 1rem); min-width: calc(50% - 1rem) !important; width: auto !important; }
+.CONTROLS > div:has([data-testid="stMultiSelect"]) { flex-basis: 100%; }
+.CONTROLS [data-testid="stCheckbox"] p { white-space: normal; }
+}</style>"""
 FOCUS_HEIGHT = "calc(100vh - 13rem)"  # the card's chart, map or table in full screen: the window less the lines above
 FOCUS_TABLE_HEIGHT = "calc(100vh - 17rem)"  # the table's pager stays in sight below it
 # A chart's height is in pixels: Streamlit's height="stretch" leaves it 0 high in a container set to the window's.
@@ -378,7 +388,7 @@ def _show(report: Report, url: str | Mapping[str, str], reports: Mapping[str, Re
             ui.icon("bookmark", tr("Save this view")),
             data("view", lambda: settings.dumps(settings.export(session.filtered_state, {rid: report}, rid))),
             f"{report.filename or rid}-view.json", "application/json", key=f"{rid}:save_view", on_click="ignore",
-            type="tertiary", help=tr("Save this view to a file: views, chart, grouping, measures, grains, partial periods hidden, "
+            type="tertiary", help=tr("Save this view to a file: views, chart, grouping, measures, date steps, partial periods hidden, "
             "colours, the chart's format, filters, period, detail columns, sort. Not custom dates: a period such as *Last 7 days* ends when the view is opened."),
         )
         kept = rid in st.session_state.get(local_settings.RESTORED, [])  # in words when the report is not as its YAML has it
@@ -404,12 +414,12 @@ def _show(report: Report, url: str | Mapping[str, str], reports: Mapping[str, Re
     try:
         params = q.coerce_parameters(report, raw_params, source.reader() if source.reader else None)
     except q.InvalidParameters as e:
-        st.error("\n".join(f"- {p}" for p in e.problems), icon=":material/error:")
+        st.error("\n".join(f"- {without_links(p)}" for p in e.problems), icon=":material/error:")
         st.stop()
     except q.NotAllowed as e:
         if source.refused:
             source.refused(e)
-        st.error(str(e), icon=":material/lock:")
+        st.error(without_links(str(e)), icon=":material/lock:")
         st.stop()
     if any(not params[k] for k in params if k.startswith(q.READER_PREFIX)):  # IN (NULL): no row can show
         st.info(tr("Your account gives you no rows in this report."), icon=":material/lock:")
@@ -424,7 +434,7 @@ def _show(report: Report, url: str | Mapping[str, str], reports: Mapping[str, Re
         with st.spinner(tr("Loading the sources…")) if report.sources else contextlib.nullcontext():
             cmap = source.resolved_columns(place, report.own.model_dump_json(), params)
     except (q.ColumnMismatch, q.NotAllowed) as e:  # NotAllowed: the failure cannot be recorded (``board.NotAudited``)
-        st.error(str(e), icon=":material/error:")
+        st.error(without_links(str(e)), icon=":material/error:")
         st.stop()
     except source.errors as e:
         source.error(e)
@@ -446,7 +456,7 @@ def _show(report: Report, url: str | Mapping[str, str], reports: Mapping[str, Re
         def said(v: Any) -> str:
             if isinstance(v, datetime):
                 v = times.wall(v, fields[f.field].zone)
-            return fm.day(v) if isinstance(v, date) else fm.number(v, str(v))
+            return fm.day(v) if isinstance(v, date) else as_text(v) if isinstance(v, str) else fm.number(v, str(v))
 
         values = ", ".join(tr("(empty)") if v is None else said(v) for v in f.values)
         if f.op in ("between", "not_between"):
@@ -464,16 +474,38 @@ def _show(report: Report, url: str | Mapping[str, str], reports: Mapping[str, Re
 
 
     def changeable(f: q.Filter) -> bool:
-        """Whether ``filter_builder`` has the widgets for ``f``: not for a list of dates or of decimal numbers, from a click."""
+        """Whether ``filter_builder`` has the widgets for ``f``: not for a list of dates or of decimal numbers, from a click,
+        nor for a bound that its box cannot hold."""
         kind, ftype = q.NEGATED.get(f.op, f.op), fields[f.field].type
-        numeric = ftype in (FieldType.NUMBER, FieldType.INTEGER)
-        return not (kind == "in" and (ftype.temporal or ftype is FieldType.NUMBER) or kind == "between" and not (ftype.temporal or numeric))
+        if kind == "between":
+            if ftype.temporal:  # the box lists every year it reaches; 0001-01-01 and 9999-12-31 stand for no start and no end
+                return all(v in (None, "") or 1900 <= v.year < 2200 for v in f.values)
+            try:
+                return ftype in (FieldType.NUMBER, FieldType.INTEGER) and all(
+                    v in (None, "") or (abs(v) < MOST_WHOLE and v == int(v) if ftype is FieldType.INTEGER else math.isfinite(v)) for v in f.values)
+            except (TypeError, ValueError, OverflowError):  # not a number, or none that a float holds
+                return False
+        return kind != "in" or not (ftype.temporal or ftype is FieldType.NUMBER)
 
 
-    def in_days(f: q.Filter) -> q.Filter:
-        """``f`` with the days of its instants, a click's on an hour: all that its boxes show."""
-        days = (fields[f.field].clock(v) for v in f.values)
-        return q.Filter(f.field, f.op, tuple(v.date() if isinstance(v, datetime) else v for v in days))
+    def boxed(field: FieldDef, v: Any) -> Any:
+        """A bound as its box shows it: the day of an instant, a click's on an hour, or a number of the box's type."""
+        if v in (None, ""):
+            return None
+        if field.type.temporal:
+            day = field.clock(v)
+            return day.date() if isinstance(day, datetime) else day
+        return int(v) if field.type is FieldType.INTEGER else float(v)
+
+
+    def untouched(field: FieldDef, was: Sequence[Any], now: Sequence[Any]) -> tuple[Any, ...]:
+        """The bounds ``now`` in the boxes, each one that still shows ``was``'s as it was there: its time of day, or all its digits."""
+        lo, hi = (old if box == boxed(field, old) else box for old, box in zip(was, now, strict=True))
+        if isinstance(lo, datetime) and times.is_day(hi):  # one kind for both, as a filter's chip and its link keep them
+            hi = times.day_end(hi, field.zone) - timedelta(microseconds=1)
+        elif isinstance(hi, datetime) and times.is_day(lo):
+            lo = times.day_start(lo, field.zone)
+        return lo, hi
 
 
     def filter_builder(field: FieldDef, key: str, was: q.Filter | None = None) -> q.Filter | None:
@@ -484,7 +516,8 @@ def _show(report: Report, url: str | Mapping[str, str], reports: Mapping[str, Re
         field can match empty (NULL) values; each one can be negated.
         """
         kind = q.NEGATED.get(was.op, was.op) if was else None
-        lo, hi = in_days(was).values if was and kind == "between" else (None, None)
+        bounds = was.values if was and kind == "between" else (None, None)
+        lo, hi = (boxed(field, v) for v in bounds)
         ranged = field.type.temporal or field.type is FieldType.NUMBER or kind == "between"  # whole numbers too, from the YAML
         row = st.container(horizontal=True)
         exclude = row.segmented_control(tr("Keep"), ["Include", "Exclude"], default="Exclude" if was and was.op != kind else "Include", key=f"{key}:not", format_func=known,
@@ -512,18 +545,20 @@ def _show(report: Report, url: str | Mapping[str, str], reports: Mapping[str, Re
         if ranged:
             row = st.container(horizontal=True)
             if field.type.temporal:  # UTC days; a timestamp keeps the whole "To" day
-                lo = row.date_input(tr("From ({zone})", zone=times.place(report.time_zone)), value=lo, key=f"{key}:lo", **fm.date_box)
-                hi = row.date_input(tr("To ({zone})", zone=times.place(report.time_zone)), value=hi, key=f"{key}:hi", **fm.date_box)
+                today = times.today(report.time_zone)  # by default a box reaches ten years around its first value, not to today
+                years = [today.year, *(v.year for v in (lo, hi) if v)]
+                reach = {"min_value": date(min(years) - 10, 1, 1), "max_value": date(max(years) + 10, 12, 31)}
+                lo = row.date_input(tr("From ({zone})", zone=times.place(report.time_zone)), value=lo, key=f"{key}:lo", **reach, **fm.date_box)
+                hi = row.date_input(tr("To ({zone})", zone=times.place(report.time_zone)), value=hi, key=f"{key}:hi", **reach, **fm.date_box)
             else:
                 of = {"step": 1} if field.type is FieldType.INTEGER else {}
-                lo, hi = (None if v is None else int(v) if of else float(v) for v in (lo, hi))
                 lo = row.number_input(tr("Min"), value=lo, **of, key=f"{key}:lo")
                 hi = row.number_input(tr("Max"), value=hi, **of, key=f"{key}:hi")
             if lo is not None and hi is not None and lo > hi:
                 st.caption(tr(":red[The start is after the end.]"))
                 return None
             op = "not_between" if exclude else "between"
-            return q.Filter(field.name, op, (lo, hi)) if lo is not None or hi is not None else None
+            return q.Filter(field.name, op, untouched(field, bounds, (lo, hi))) if lo is not None or hi is not None else None
 
         limit = 500
         others = [f for f in filters if f.field != field.name]  # this field's own filters would hide its values
@@ -580,6 +615,7 @@ def _show(report: Report, url: str | Mapping[str, str], reports: Mapping[str, Re
         st.html(NEW_FILTER_CSS.replace("KEY", key_class(filters_open)).replace("NEW_WORD", tr("NEW")))
     with filter_slot.popover(ui.icon("filter_alt", tr("Filters"), len(filters)),
                              help=tr("Filters"), type="tertiary", key=filters_open):  # keyed: stays open
+        ui.enter_by_keyboard(f"{rid}:filters_enter")
         for i, f in enumerate(filters):
             row = st.container(horizontal=True, vertical_alignment="center")
             row.markdown(describe(f))
@@ -602,7 +638,7 @@ def _show(report: Report, url: str | Mapping[str, str], reports: Mapping[str, Re
                     if st.button(tr("Apply"), icon=":material/check:", key=f"{rid}:apply", type="primary"):
                         if new is None:
                             st.caption(tr("Choose a value first, or remove the filter."))
-                        elif new not in (f, in_days(f)):  # else nothing was changed: its hours stay
+                        elif new != f:
                             at = change_filter(i, new)
                             st.session_state[changing] = (n, at, was, filters[at])
                             st.rerun()
@@ -624,7 +660,7 @@ def _show(report: Report, url: str | Mapping[str, str], reports: Mapping[str, Re
         st.caption(":material/filter_alt: " + " · ".join(describe(f) for f in filters))
     if skipped := st.session_state.pop(f"{rid}:link_skipped", None):
         st.warning(tr("Left out of the link, not valid for this report:")
-                   + "\n" + "\n".join(f"- {s}" for s in skipped), icon=":material/link_off:")
+                   + "\n" + "\n".join(f"- {without_links(s)}" for s in skipped), icon=":material/link_off:")
     def write_address() -> None:
         periods = {rg.start: st.session_state.get(f"{rid}:period:{rg.start}") for rg in report.ranges}
         wanted = url_state.write(report, filters, periods, raw_params, {p.name: first_value(p) for p in report.parameters})
@@ -662,6 +698,7 @@ def _show(report: Report, url: str | Mapping[str, str], reports: Mapping[str, Re
 
     # One row of controls, each as wide as its content needs; it wraps on a narrow screen.
     top = st.container(horizontal=True, vertical_alignment="bottom", key=f"{rid}:controls")
+    st.html(PHONE_CSS.replace("CONTROLS", key_class(f"{rid}:controls")))
     offered = [v for v in (VIEWS if advanced else BASIC_VIEWS)
                if (v != "Map" or report.map) and (v != "Graph" or report.graph) and (v != "Gantt" or report.gantt)]
     picked = top.segmented_control(  # one key per mode: the basic one has no pivot to keep
@@ -682,10 +719,17 @@ def _show(report: Report, url: str | Mapping[str, str], reports: Mapping[str, Re
     aggregated = "Chart" in modes or "Pivot" in modes
     mapped = "Map" in modes or "Graph" in modes
 
+    split_seen = f"yb:split:{rid}"  # the field the chart was last split by, and how many measures it showed
+
+    def measures_picked() -> None:
+        """A measure added beside one that is split: it stays split, the other one a line over it."""
+        if (st.session_state.get(split_seen) or ("", 0))[1] == 1 and len(st.session_state[f"{rid}:measures"]) > 1:
+            st.session_state[f"{rid}:split_first"] = True
+
     def pick_measures() -> list[q.Measure]:
         return [measures[a] for a in top.multiselect(
             tr("Measures"), list(measures), default=settings.default_measures(report), placeholder=tr("Pick a measure"),
-            format_func=charts.series_names(report, measures.values()).get, key=f"{rid}:measures", width=300, **bound,
+            format_func=charts.series_names(report, measures.values()).get, key=f"{rid}:measures", width=300, on_change=measures_picked, **bound,
             help=tr("Several: one series each, unsplit, or the first one split and the others over it (*Split the first "
                  "measure*); the chart's format (:material/tune:) "
                  "puts each on its own chart and axis. A map shows the first."),
@@ -699,16 +743,21 @@ def _show(report: Report, url: str | Mapping[str, str], reports: Mapping[str, Re
         row_picked = col_picked = None
         if not (kind and kind.cards):  # cards: the whole period, no group
             row_picked = top.selectbox(
-                tr("Group rows by"), row_fields,
+                tr("Group by"), row_fields,
                 index=row_fields.index(view.rows[0]) if view.rows and view.rows[0] in row_fields else None,
                 format_func=title, placeholder=tr("None"), key=f"{rid}:row", width=200, **bound,
             )
         if not (kind and (kind.one_dimension or kind.cards)):  # a pie's only dimension is its slices: no split, and none kept
             col_picked = top.selectbox(
-                tr("Split columns by"), col_fields, index=col_fields.index(view.columns[0]) if view.columns else None,
+                tr("Split by"), col_fields, index=col_fields.index(view.columns[0]) if view.columns else None,
                 format_func=title, placeholder=tr("None"), key=f"{rid}:col", width=200, **bound,
             )
         chosen = pick_measures()
+        if not (kind and (kind.one_dimension or kind.cards)):
+            st.session_state[split_seen] = (col_picked, len(chosen)) if row_picked and col_picked and col_picked != row_picked else None
+        elif was := st.session_state.get(split_seen):
+            st.caption(tr("Not split by {field}: each card is one number.", field=title(was[0])) if kind.cards else
+                        tr("Not split by {field}: the slices are the groups.", field=title(was[0])))
         grains = {}
         kept = False  # several measures: the first one split, the others over it (``charts.keeps_split``)
         if row_picked and col_picked and col_picked != row_picked and len(chosen) > 1:
@@ -729,7 +778,7 @@ def _show(report: Report, url: str | Mapping[str, str], reports: Mapping[str, Re
                 st.session_state[key] = auto
             span = q.timeframe(report, f.name, params, filters)
             span = span and tuple(times.wall(t, f.zone) for t in span)
-            tip = (tr("Default: the finest grain with at most {n} periods from {start} to {end}.", n=times.AUTO_PERIODS,
+            tip = (tr("Default: the finest date step with at most {n} periods from {start} to {end}.", n=times.AUTO_PERIODS,
                       start=fm.day(span[0].date()), end=fm.day(span[1].date())) if span else None)
             if len(f.grains) <= MAX_SEGMENTS:
                 grains[f.name] = top.segmented_control(tr("{field} by", field=f.title), f.grains, format_func=charts.grain_name,
@@ -743,7 +792,7 @@ def _show(report: Report, url: str | Mapping[str, str], reports: Mapping[str, Re
         elif col_picked and col_picked != row_picked:
             columns = [q.Group(col_picked, grains.get(col_picked))]
         elif col_picked:
-            st.caption(tr("{field} is already the row group: not split on columns.", field=title(col_picked)))
+            st.caption(tr("{field} already groups the chart: not split by it too.", field=title(col_picked)))
         if (kept and kind and kind not in charts.PERCENT) or (kind in charts.COMBO and len(chosen) > 1 and not kept):
             fmt, _ = settings.format_of(st.session_state, report)
             if all(fmt.axis_of(m.alias) is AxisSide.PRIMARY for m in chosen):
@@ -799,13 +848,16 @@ def _show(report: Report, url: str | Mapping[str, str], reports: Mapping[str, Re
     def card_header(heading: str, subtitle: str, df: pd.DataFrame, name: str, slot: Any,
                     tools: Callable[[Any], pd.DataFrame] | None = None, view: str | None = None,
                     table: pd.DataFrame | None = None, dates: export.Columns | None = None,
-                    page: Callable[[], Callable[[], str]] | None = None) -> pd.DataFrame:
+                    page: Callable[[], Callable[[], str]] | None = None,
+                    files: Callable[[list[str], pd.DataFrame], bool] | None = None) -> pd.DataFrame:
         """The card's title and subtitle on the left, its tools and downloads on the right.
 
         ``tools`` draws more icons in the header and returns the frame to show and download. ``view``: the view the
         card's full-screen icon shows alone. ``table``: the numbers of its chart, for a reader who does not see it.
         ``dates``: the columns that hold some, for the files of a board with a time zone.
         ``page``, called once the tools are drawn: what builds the HTML file; None: this card has none.
+        ``files``: draws the downloads of a card that shows a page of its rows, given the formats and the page; True: those
+        of the page alone are to follow.
         """
         header = slot.container(horizontal=True, vertical_alignment="center", horizontal_alignment="distribute")
         text = header.container(gap=None)
@@ -818,9 +870,15 @@ def _show(report: Report, url: str | Mapping[str, str], reports: Mapping[str, Re
             df = tools(icons)
         if table is not None:
             chart_table.button(icons, table, heading, f"{rid}:{name}:table", fm)
-        base = report.filename or report.id
         offered = [f for f in export.formats(report.formats) if f != "HTML" or page is not None]
         with icons.popover(tr("Download"), icon=":material/download:", type="tertiary") if offered else contextlib.nullcontext():
+            part = ""
+            if files and offered:
+                if files(offered, df):
+                    st.caption(trn("This page ({n} row)", "This page ({n} rows)", len(df)))
+                    part = "-page"
+                else:
+                    offered = []
             for fmt in offered:
                 # Built on click, not on every rerun: an Excel file of 10,000 rows takes about half a second. Where
                 # the source cannot (lite), every run builds each file: no Excel past EAGER_XLSX_CELLS.
@@ -831,10 +889,9 @@ def _show(report: Report, url: str | Mapping[str, str], reports: Mapping[str, Re
                                                                        zone=report.time_zone)
                 if source.recorded:
                     build = source.recorded(name, fmt, df, build)
-                st.download_button(known(export.LABELS[fmt]), data(f"{name}.{fmt}", build),
-                                   f"{base}-{name}.{fmt.lower()}", export.MIME[fmt], icon=":material/download:",
-                                   key=f"{rid}:{name}:{fmt.lower()}", on_click="ignore", width="stretch")
+                file_button(name + part, fmt, data(f"{name}{part}.{fmt}", build))
         if view:  # rerun the whole page, from the detail's fragment too
+            st.html(ui.NO_FULL_SCREEN)
             full = st.session_state.get(focus_key) == view
             if icons.button(ui.icon("fullscreen_exit", tr("Leave full screen")) if full else ui.icon("fullscreen", tr("Full screen")), key=f"{rid}:focus:{name}",
                             help=tr("Leave full screen") if full else known(FOCUS_HELP[view]), type="tertiary"):
@@ -843,12 +900,17 @@ def _show(report: Report, url: str | Mapping[str, str], reports: Mapping[str, Re
         return df
 
 
+    def file_button(name: str, fmt: str, content: Any, label: str = "", part: str = "") -> None:
+        st.download_button(label or known(export.LABELS[fmt]), content, f"{report.filename or report.id}-{name}{part}.{fmt.lower()}", export.MIME[fmt],
+                           icon=":material/download:", key=f"{rid}:{name}:{fmt.lower()}", on_click="ignore", width="stretch")
+
+
     def show_sql(stmt: q.Statement, df: pd.DataFrame, label: str = "SQL") -> None:
         if not advanced:
             return
         with st.expander(label, icon=":material/code:"):
             st.code(stmt.sql, language="sql")
-            st.caption(tr("Binds: {binds}", binds=stmt.binds))
+            st.caption(tr("Binds: {binds}", binds=as_text(str(stmt.binds))))
             if run_id := df.attrs.get("run_id"):
                 st.caption(tr("Run `{run}` in the log (an earlier run when the result came from the cache).", run=run_id))
 
@@ -882,7 +944,7 @@ def _show(report: Report, url: str | Mapping[str, str], reports: Mapping[str, Re
         st.color_picker(tr("Any colour"), hues[target], key=picker, on_change=store, args=(picker, target),
                         help=tr("Pick, then click the swatch again to apply it."))
         if mine.get(key):
-            st.caption(tr("Changed: {values}", values=", ".join(names.get(v, v) for v in mine[key])))
+            st.caption(tr("Changed: {values}", values=", ".join(as_text(names.get(v, v)) for v in mine[key])))
             st.button(tr("Reset colours"), icon=":material/format_color_reset:", key=f"{rid}:color_reset:{key}",
                       type="tertiary", on_click=lambda: mine.pop(key, None))
 
@@ -1080,7 +1142,7 @@ def _show(report: Report, url: str | Mapping[str, str], reports: Mapping[str, Re
                         dates={g.field: (fields[g.field], g.grain) for g in rows + columns},
                         page=html_page if source.html else None)
             if truncated:
-                st.warning(tr("More than {n} groups: showing the first {n}. Use a coarser grain or a filter.",
+                st.warning(tr("More than {n} groups: showing the first {n}. Use a coarser date step or a filter.",
                               n=amount(q.MAX_GROUPS)), icon=":material/warning:")
             if "Chart" in modes:
                 if as_kind.cards:
@@ -1091,11 +1153,11 @@ def _show(report: Report, url: str | Mapping[str, str], reports: Mapping[str, Re
                         value = df[m.alias].iloc[0] if len(df) else None
                         tiles.metric(measure_label(report, m), "–" if value is None or pd.isna(value) else formats.signed(fm.restyle(f"{value:,}"), charts.sign(report, m)))
                 elif not rows:
-                    st.info(tr("Pick a row group to draw a chart."), icon=":material/bar_chart:")
+                    st.info(tr("Pick a field in *Group by* to draw a chart."), icon=":material/bar_chart:")
                 else:
                     if unfilled and not df.empty:
                         st.caption(tr("With its empty cells, the chart would pass {n} groups: they are not drawn. Use a coarser "
-                                      "grain.", n=amount(q.MAX_GROUPS)))
+                                      "date step.", n=amount(q.MAX_GROUPS)))
                     mine = st.session_state.get(f"{rid}:colors", {}).get(dim or charts.SERIES)
                     split = None if as_kind.one_dimension else color
                     # A click is consumed once: the chart's key changes after each one, so its selection starts empty
@@ -1439,9 +1501,55 @@ def _show(report: Report, url: str | Mapping[str, str], reports: Mapping[str, Re
                                     width=160, help=tr("None on an integer column"), **KEEP)
                 return df[picked or shown]
 
+            def detail_files(offered: list[str], shown: pd.DataFrame) -> bool:
+                """The files of every row, not of the page: read on the click, in one statement. Each says before it how many
+                it has; one that is cut, in its name too. True: the page has fewer."""
+                most, columns = export.max_rows(), list(shown.columns)
+                kept = min(total, most)
+                part = f"-first-{most}" if total > most else ""
+                if part:
+                    st.caption(trn("The first row of {total}", "The first {n} of {total} rows", most, total=amount(total)))
+                rows = q.EveryRow(report, dialect, params, filters, most, columns, order, settled=total > most, columns_map=cmap)
+                stmt = rows.statement()
+                dates = {name: (f, None) for name, f in fields.items()}
+                for fmt in offered:
+                    write = functools.partial(export.render, fmt=fmt, sheet="detail", columns=dates, zone=report.time_zone)
+                    name, kind = f"detail.{fmt}", known(export.LABELS[fmt])
+                    label = (trn("{format}, first row", "{format}, first {n} rows", most, format=kind) if part else
+                             trn("{format}, {n} row", "{format}, {n} rows", total, format=kind))
+                    if source.whole:
+                        file_button("detail", fmt, data(name, source.whole(given, place, rows, kept, report.cache, fmt, write)), label, part)
+                        why, note = ui.last_click(rid, name)
+                        if why:
+                            st.error(without_links(why), icon=":material/error:")
+                        elif note:
+                            st.caption(note)
+                        continue
+                    if fmt == "XLSX" and kept * len(columns) > EAGER_XLSX_CELLS:
+                        st.caption(tr("Excel: up to {n} cells here (rows × columns); take the CSV.", n=amount(EAGER_XLSX_CELLS)))
+                        continue
+                    # No file on a click here (``Source.deferred_downloads``): a first one prepares it, a second one takes it.
+                    ready, asked = f"{rid}:{name}:ready", (fmt, stmt.sql, repr(sorted(stmt.binds.items())))
+                    held = st.session_state.get(ready)
+                    if not held or held[0] != asked:
+                        st.session_state.pop(ready, None)
+                        if not st.button(tr("Prepare {file}", file=label), key=f"{rid}:{name}:prepare",
+                                         width="stretch"):
+                            continue
+                        held = st.session_state[ready] = (asked, None)  # kept: a source that cannot wait runs the page again
+                    if held[1] is None:
+                        try:
+                            with st.spinner(tr("Running query…")):
+                                held = st.session_state[ready] = (asked, write(fetch(place, stmt.sql, stmt.binds).head(most)))
+                        except Exception:
+                            del st.session_state[ready]
+                            raise
+                    file_button("detail", fmt, held[1], label, part)
+                return len(shown) < kept
+
             page_rows = df  # with the columns not shown: a link may read them
             df = card_header(tr("Detail"), filtered(), df, "detail", header, detail_tools,
-                             view="Detail", dates={name: (f, None) for name, f in fields.items()})
+                             view="Detail", files=detail_files)
             number = NumberFormat(st.session_state.get(f"{rid}:decimals", NumberFormat.decimals),
                                   st.session_state.get(f"{rid}:number_style", fm.numbers or NumberFormat.style))
 
@@ -1449,7 +1557,7 @@ def _show(report: Report, url: str | Mapping[str, str], reports: Mapping[str, Re
                 try:
                     add_filter(q.search_filter(fields[name], text, fm))
                 except q.NotAllowed as e:
-                    st.toast(f"{fields[name].title}: {e}", icon=":material/error:")
+                    st.toast(f"{fields[name].title}: {without_links(str(e))}", icon=":material/error:")
                     return
                 st.session_state[page_key] = 1
                 st.session_state[refilter_key] = True  # the chart and the filter list are outside this fragment

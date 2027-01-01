@@ -383,7 +383,7 @@ def test_the_partial_periods_left_out_are_said(folder, monkeypatch):
 
 @pytest.mark.parametrize("split_first", [False, True])
 def test_empty_cells_not_drawn_are_said(folder, monkeypatch, split_first):
-    said = "With its empty cells, the chart would pass 10,000 groups: they are not drawn. Use a coarser grain."
+    said = "With its empty cells, the chart would pass 10,000 groups: they are not drawn. Use a coarser date step."
     view = {**YAML["view"], "chart": "line", "split_first": split_first, "measures": YAML["view"]["measures"][:1 + split_first]}
     write(folder, view=view)
     assert said not in Parsed(exported(folder)).texts
@@ -428,6 +428,19 @@ def test_a_dashboard_is_one_page(week, tmp_path):
     assert [(x["event"], x["outcome"], x["report"], x["view"], x["dashboard"], x["format"]) for x in lines] == [
         ("export", "ok", "r", "Dashboard", "Week", "html")] * len(lines) and len(lines) >= 1
     assert all(x["run_id"] and x["rows"] for x in lines)
+
+
+def test_a_dashboards_chart_says_which_filter_it_cannot_take(week):
+    (week / "whole.yml").write_text(yaml.safe_dump({**YAML, **OPEN, "id": "whole", "fields": [
+        {**f, "filterable": False} for f in YAML["fields"]], "view": {"rows": ["v"], "measures": [{"field": "*"}]}}, allow_unicode=True), encoding="utf-8")
+    dashboard(week, {"report": "r"}, {"report": "whole"}, variables=[{"field": "v", "values": ["plain"]}])
+    texts = Parsed(exported_dashboard(week)).texts
+    assert sum("Dashboard filter not applied: V <b>" in t for t in texts) == 1
+
+
+def test_a_dashboards_chart_says_that_it_cannot_take_the_period(week):
+    dashboard(week, {"report": "r"}, settings={"period": "last_hour"})
+    assert any("Period not applied: Last hour" in t for t in Parsed(exported_dashboard(week)).texts)
 
 
 def test_a_dashboard_by_its_file(week):

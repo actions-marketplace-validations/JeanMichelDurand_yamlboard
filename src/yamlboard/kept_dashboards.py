@@ -10,26 +10,15 @@ Pure: no Streamlit.
 from __future__ import annotations
 
 import json
-import re
 from collections.abc import Collection, Iterable, Mapping
 from dataclasses import replace
 
 from yamlboard import charts, dashboards, settings
 from yamlboard.dashboards import Dashboard
 from yamlboard.i18n import tr
+from yamlboard.plain_text import as_text  # noqa: F401 — the pages take it from here
 from yamlboard.schema import Report
 from yamlboard.store import Entry, Person, Profile, Stored
-
-_MARKDOWN = re.compile(r"([\\`*_{}\[\]()<>#+\-.!|~:$&])")
-# Streamlit makes a link of a bare web address whatever is escaped in it (1.64.0): a word joiner, which does not show, after
-# what it looks for breaks it.
-_ADDRESS = re.compile(r"https?://|www(?=\.)", re.IGNORECASE)
-
-
-def as_text(text: str) -> str:
-    """``text`` where Streamlit reads Markdown: shown as it is, on one line, with no link, image or formula."""
-    text = _ADDRESS.sub(lambda m: m[0] + "\u2060", " ".join(text.split()))
-    return _MARKDOWN.sub(r"\\\1", text)
 
 
 def hidden_in(reports: Iterable[str | None], entry: Entry | None, who: Person | None, hidden: Collection[str],
@@ -99,13 +88,13 @@ def _of(measure: str) -> str:
     return f"{charts.MEASURE}:{measure}"
 
 
-def with_hidden(text: str, before: str, hidden: Collection[str], fields: Collection[str] = ()) -> str:
+def with_hidden(text: str, before: str, hidden: Collection[str], fields: Collection[str] = (), places: Collection[int] | None = None) -> str:
     """The document ``text`` to save over ``before``, with what ``without`` left out of it for its author: each chart where
     it was as far as the grid still goes, the filters and colours on ``fields``. Nobody removes what they do not know is
-    there."""
+    there. ``places``: where these charts are, for a file, whose charts may name their report in a view file."""
     doc, old = json.loads(text), json.loads(before)
     for i, cell in enumerate(old["cells"]):
-        if isinstance(cell, dict) and cell.get("report") in hidden:
+        if i in places if places is not None else isinstance(cell, dict) and cell.get("report") in hidden:
             doc["cells"].insert(i, cell)
     now = {v["field"] for v in doc.get("variables") or []}
     if back := [v for v in old.get("variables") or [] if v["field"] in fields and v["field"] not in now]:

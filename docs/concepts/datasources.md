@@ -5,7 +5,8 @@ description: "How yamlboard connects to DuckDB, PostgreSQL, Snowflake, Databrick
 
 # Datasources
 
-`datasources.yml`, next to the reports (or `--datasources FILE`), holds one SQLAlchemy URL per name. A report names
+`datasources.yml`, next to the reports (or `--datasources FILE`), holds one SQLAlchemy URL per name. A [form](../how-to/add-a-datasource.md) can write it
+for you. A report names
 its datasource with `datasource:` (default `default`). `${VAR}` is read from the environment, so no password is
 written in the file. Quote the URLs. A password is percent-encoded in a URL, in the variable too: `S3cr@t/9` is
 `S3cr%40t%2F9`. An entry can also be `name: {url: ..., cache: 10m}`: how long its reports
@@ -73,7 +74,8 @@ crm:
 ## Databases
 
 Each database but DuckDB and SQLite needs its driver, an extra of the package. Connect with a **read-only
-account**: yamlboard rolls back every statement, except on ClickHouse and Trino, which commit each one, and the report SQL runs as written.
+account**: the report SQL runs as written. yamlboard opens a transaction and rolls it back, except on ClickHouse and Trino, which commit each
+statement, but only the account's rights protect the data. DuckDB has no accounts: see [what its SQL can reach](../how-to/duckdb.md#what-the-sql-can-reach).
 
 | Database | Extra | How-to | What differs | Tested on |
 |---|---|---|---|---|

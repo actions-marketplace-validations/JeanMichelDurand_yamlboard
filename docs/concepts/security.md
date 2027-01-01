@@ -13,22 +13,26 @@ vulnerability, see [SECURITY.md](https://github.com/JeanMichelDurand/yamlboard/b
 | Who | Trusted to | Not trusted to |
 |---|---|---|
 | A reader | use what each report's YAML allows, on the rows the report gives them | choose SQL, a column or an aggregate the report does not allow, or, with sign-in, see another reader's rows or a report outside their rights |
-| A report's author: whoever can write to the reports folder | run any `SELECT` on every datasource, as the board's accounts; read files of the server through DuckDB | |
+| A report's author: whoever can write to the reports folder | run any SQL on every datasource, with the rights of the board's accounts; read and write files of the server through DuckDB | |
+| Whoever can write a [deployed copy](../how-to/deploy.md#two-accounts) of that folder | the same: they decide what the board runs and who sees it | |
 | Whoever administers the server | everything: the environment, `secrets.toml`, the log | |
 | The sign-in provider | say who the reader is | |
 | An application of `embed` | say who its reader is, by an email of its `domains` | give a right, a group or a role |
 
 So **the reports folder is code**. Its reports, `datasources.yml`, `access.yml` and dashboards decide what runs and who
-sees it: keep it in a repository, review its changes, and give the server a read-only copy.
+sees it: keep it in a repository, review its changes, and give the server a read-only copy, which
+[`yamlboard deploy`](../how-to/deploy.md) can make after each merge.
 
 ## What the board does
 
 - **Values are bound.** What a reader picks or types is a bound parameter: yamlboard never writes it into the SQL. A
   request the YAML does not allow is refused when the query is built, whether it comes from a control, the page
   address or a saved view.
-- **Every statement is rolled back, except on ClickHouse and Trino**, which commit each one: there, only the account's
-  rights keep a report's SQL from writing. Elsewhere it is a safety net, not a permission: a function with an effect outside
-  the transaction is not undone. The account's own rights are what protects the database.
+- **It runs a report's query inside a transaction that it rolls back.** That undoes what the query itself changed, on the databases that
+  have transactions (not ClickHouse or Trino). It does not undo what a function writes outside the transaction (a sequence, a file, a
+  remote call), and it does not make the account read-only: **give the board an account that can only read**. A report must be one query:
+  [`yamlboard check`](../how-to/ci.md) refuses, without running it, SQL that holds several statements or closes a parenthesis that it did
+  not open. It only warns when the settings of the database decide how the SQL is read.
 - **Sign-in fails closed.** With `access.yml`, a file that does not load or a provider that is not configured stops
   the board. Claims a reader could set themselves are not trusted
   ([What the board trusts](sign-in.md#what-the-board-trusts)).
@@ -66,11 +70,15 @@ the machine's files for whoever reaches them: they listen on `localhost` unless 
 run SQL: it does not start on another address than this machine's, nor on a folder with `access.yml`. Do not publish it
 through a proxy or a tunnel, which would pass both checks. Edit on your own machine, and deploy the files after a review.
 
+[`yamlboard run DIR --propose URL`](../how-to/propose.md) is for boards that others use. It gives the board an account that can write to
+a Git repository: protect the main branch. Editors and admins then see the whole file of the reports they may open: its SQL, its `rights` and the
+addresses its alerts go to.
+
 ## Harden a deployment
 
 1. **Give each datasource a read-only account** that can select only what the reports read. This limits the damage of
-   every other mistake. [PostgreSQL](../how-to/postgresql.md) has an example; open a DuckDB file with
-   `access_mode=read_only`.
+   every other mistake. [PostgreSQL](../how-to/postgresql.md) has an example. DuckDB has no accounts: open a file with
+   `access_mode=read_only`, and [close the other files](../how-to/duckdb.md#what-the-sql-can-reach) if no report reads one.
 2. **Set limits**: [`timeout`](../how-to/query-timeout.md) on the datasource, then a statement timeout and a number of
    connections on the account, which hold whoever uses it. On PostgreSQL:
    `alter role reporting set statement_timeout = '60s'` and `alter role reporting connection limit 20`.

@@ -11,7 +11,7 @@ is a composite action: it runs on your runner, so `check` reaches the databases 
 
 ```yaml
 - uses: actions/checkout@v7
-- uses: JeanMichelDurand/yamlboard@v1.14.0
+- uses: JeanMichelDurand/yamlboard@v1.16.0
   with:
     reports: reports
     extras: postgres,auth
@@ -35,9 +35,12 @@ A complete workflow, with the staging secret and the dates of the last seven day
 | `check` | `true` | `false` validates the YAML only, with no database and no secret |
 | `params` | none | `check`'s parameter values, one per line: `NAME=VALUE` for every report that declares `NAME`, `REPORT_ID:NAME=VALUE` for one report |
 | `tests` | `true` | `false` skips [`yamlboard test`](data-tests.md), which runs after `check` and does nothing when no report declares `tests:`, and is skipped with a notice on a yamlboard older than 1.6.0 |
+| `deploy-to` | none | Where to [copy the reports](deploy.md) once all the rest passed. For the job that runs after the merge: refused on a pull request |
+| `deploy-no-sign-in` | `false` | `true` deploys a folder without `access.yml`: whoever reaches the board sees every report |
 | `probe-only` | `false` | `true` runs only the SQL with no rows, not the default view's aggregate |
+| `comment` | `false` | `true` says [what the pull request changes](changes.md) in a comment, in a job of its own |
 
-`check` runs once `validate` passed, then `test`. The job fails when any of them finds an error.
+`check` runs once `validate` passed, then `test`, then the deployment. The job fails when any of them finds an error.
 
 Inputs are plain text, not shell: to pass a computed date, write it to `$GITHUB_OUTPUT` in an earlier step and use
 `${{ steps.<id>.outputs.<name> }}`, as the example does.
@@ -47,7 +50,8 @@ Inputs are plain text, not shell: to pass a computed date, write it to `$GITHUB_
 `datasources.yml` reads the password from `${VAR}`; set `VAR` from a secret in the job's `env:`, and the action's
 steps see it. The job runs the pull request's own SQL with that password, so give it a **read-only login** and a
 protected environment with required reviewers, as [Check reports in CI](ci.md#check-on-a-staging-database) explains.
-Pull requests from forks get no secret: use `check: "false"` for them.
+Pull requests from forks get no secret: use `check: "false"` for them, also when the datasource needs no password
+([why](ci.md#pull-requests-from-people-you-do-not-trust)).
 
 ## Your own annotations
 
