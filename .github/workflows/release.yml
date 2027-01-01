@@ -32,7 +32,7 @@ jobs:
   version:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
         with:
           ref: ${{ env.TAG }}
       - uses: actions/setup-python@v7
@@ -52,7 +52,7 @@ jobs:
     needs: version
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
         with:
           ref: ${{ env.TAG }}
       - uses: actions/setup-python@v7
@@ -103,7 +103,7 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
         with:
           ref: ${{ env.TAG }}
       - id: spec
@@ -180,7 +180,7 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
         with:
           ref: ${{ env.TAG }}
       - uses: actions/download-artifact@v8
@@ -245,7 +245,7 @@ jobs:
     env:
       IMAGE: ghcr.io/jeanmicheldurand/yamlboard   # lower case: an image name cannot hold capitals
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
         with:
           ref: ${{ env.TAG }}
           fetch-depth: 0          # every tag, to tell whether this one is the highest

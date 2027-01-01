@@ -20,7 +20,7 @@ jobs:
         python: ["3.10", "3.13"]          # oldest supported and newest
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
       - uses: ./
         with:
           reports: examples/rls
@@ -30,7 +30,7 @@ jobs:
   validate-only:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
       # check: false: some example reports read PostgreSQL or a DuckDB file that this job does not have
       - uses: ./
         with:
@@ -40,7 +40,7 @@ jobs:
   params:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
       # sales.yml needs dates; places.yml needs none. The other examples need a server or a DuckDB file.
       - run: |
           mkdir ci-reports
@@ -60,7 +60,7 @@ jobs:
   readers:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
       - uses: ./                  # row-level security: its data tests run as the readers of access.yml
         with:
           reports: examples/rls
@@ -69,7 +69,7 @@ jobs:
     if: ${{ github.event_name == 'pull_request' }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
       - id: action
         uses: ./
         continue-on-error: true
@@ -82,7 +82,7 @@ jobs:
   must-fail:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
       - run: |
           mkdir -p broken
           printf 'default: "duckdb:///:memory:"\n' > broken/datasources.yml
