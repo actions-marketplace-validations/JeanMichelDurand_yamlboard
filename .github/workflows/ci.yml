@@ -12,7 +12,7 @@ jobs:
   lint:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
       - uses: astral-sh/ruff-action@v3      # settings in pyproject.toml [tool.ruff]
         with:
           version: "0.16.10"                # pinned: a new ruff's default rules must not turn main red
@@ -29,7 +29,7 @@ jobs:
     name: test (Python ${{ matrix.python }}, duckdb${{ matrix.duckdb }})
     runs-on: ubuntu-latest                  # a server-side library: no desktop build to cover
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
       - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python }}
@@ -70,7 +70,7 @@ jobs:
   docs:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
       - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
@@ -83,7 +83,7 @@ jobs:
   floor:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
       - uses: astral-sh/setup-uv@v10.4.2   # no floating v10 tag: only v10.x.y
       - run: uv venv --python 3.10
       - run: uv pip install --resolution lowest-direct . "pytest>=9.1" "pytest-xdist>=3.8"
@@ -153,7 +153,7 @@ jobs:
       YAMLBOARD_TEST_TIMESCALE_URL: postgresql+psycopg://yb:yb@127.0.0.1:5433/yb
       YAMLBOARD_TEST_REQUIRE: postgres,mariadb,timescale,clickhouse
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
       - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
@@ -179,7 +179,7 @@ jobs:
       YAMLBOARD_TEST_GCS_URL: http://127.0.0.1:4443
       YAMLBOARD_TEST_REQUIRE: s3,azure,gcs
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
       - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
@@ -211,7 +211,7 @@ jobs:
       YAMLBOARD_TEST_NEO4J_URL: http://neo4j:yamlboard@127.0.0.1:7474
       YAMLBOARD_TEST_REQUIRE: neo4j
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
       - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
@@ -237,7 +237,7 @@ jobs:
       YAMLBOARD_TEST_ARANGODB_URL: http://root:yamlboard@127.0.0.1:8529
       YAMLBOARD_TEST_REQUIRE: arangodb
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
       - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
@@ -252,7 +252,7 @@ jobs:
       YAMLBOARD_TEST_INFLUXDB3_URL: http://127.0.0.1:8181
       YAMLBOARD_TEST_REQUIRE: influxdb2,influxdb3
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
       - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
@@ -299,7 +299,7 @@ jobs:
       YAMLBOARD_TEST_ORACLE_URL: oracle+oracledb://yb:yb@127.0.0.1:1521/?service_name=${{ matrix.service }}
       YAMLBOARD_TEST_REQUIRE: oracle
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
       - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
@@ -317,7 +317,7 @@ jobs:
       YAMLBOARD_TEST_TRINO_URL: trino://yb@127.0.0.1:8080/memory/default
       YAMLBOARD_TEST_REQUIRE: trino
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
       - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
@@ -331,7 +331,7 @@ jobs:
       YAMLBOARD_TEST_BROWSER: chromium
       YAMLBOARD_TEST_REQUIRE: browser
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
       - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
@@ -348,7 +348,7 @@ jobs:
       YAMLBOARD_TEST_REPLICAS_URL: http://127.0.0.1:8600
       YAMLBOARD_TEST_REQUIRE: replicas
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
       - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
